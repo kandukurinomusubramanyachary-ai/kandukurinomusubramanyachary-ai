@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Meg in ASCII</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;--bg:#0d1117;--ink:#f0f6fc;--dim:#8b949e}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;outline-offset:-4px}
+canvas:active{cursor:grabbing}
+p{position:fixed;left:0;right:0;bottom:22px;margin:0;padding:0 20px;text-align:center;color:var(--dim);font-size:14px;pointer-events:none}
+.capture p{display:none}
+</style></head><body>
+<canvas id="view" tabindex="0" role="img" aria-label="Meg, a robot with two arms, holding a glowing lotus. Arrow keys turn the view, Enter makes the flower bloom."></canvas>
+<p id="hint">Drag to turn Meg. Tap to make the lotus bloom.</p>
+<script type="module">
+import * as T from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js';
+const Q=new URLSearchParams(location.search), CAP=Q.has('capture');
+if(CAP)document.body.classList.add('capture');
+const BG=[13,17,23], LOOP=8;
+const view=document.getElementById('view'), ctx=view.getContext('2d',{alpha:false});
+
+// ---------- scene ----------
+const gl=new T.WebGLRenderer({antialias:false,powerPreference:'high-performance'});
+gl.shadowMap.enabled=true; gl.shadowMap.type=T.PCFShadowMap;
+gl.toneMapping=T.ACESFilmicToneMapping; gl.toneMappingExposure=1.05;
+const scene=new T.Scene();scene.fog=new T.Fog(0,7,12.5);const  cam=new T.PerspectiveCamera(30,2,.1,60);
+
+const std=(c,m,r,e=0)=>new T.MeshStandardMaterial({color:c,metalness:m,roughness:r,emissive:c,emissiveIntensity:e});
+const SHELL=std(0xd5deea,.15,.36), HULL=std(0x4a5565,.35,.34), DARK=std(0x12161c,.4,.4), STEEL=std(0x7d8899,.5,.32), AMBER=std(0xffa51f,.1,.42,.1);
+const EYE=new T.MeshBasicMaterial({color:0xffc94d});
+
+const add=(p,g,m,x=0,y=0,z=0)=>{const o=new T.Mesh(g,m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;p.add(o);return o};
+function rbox(w,h,d,r){ // rounded box from an extruded outline
+  const s=new T.Shape(),a=w/2-r,b=h/2-r;
+  s.absarc(a,b,r,0,Math.PI/2);s.absarc(-a,b,r,Math.PI/2,Math.PI);s.absarc(-a,-b,r,Math.PI,Math.PI*1.5);s.absarc(a,-b,r,Math.PI*1.5,Math.PI*2);
+  const bv=Math.min(r*.6,d*.3), g=new T.ExtrudeGeometry(s,{depth:d-bv*2,bevelEnabled:true,bevelSize:bv*.7,bevelThickness:bv,bevelSegments:4,curveSegments:8});
+  g.translate(0,0,-(d-bv*2)/2);return g}
+const cyl=(a,b,h,n=28)=>new T.CylinderGeometry(a,b,h,n);
+
+// desk and body
+const floor=add(scene,new T.CircleGeometry(9,64),new T.MeshLambertMaterial({color:0x10141b}));floor.rotation.x=-Math.PI/2;floor.castShadow=false;
+const body=new T.Group();scene.add(body);
+add(body,cyl(1.02,1.16,.2,48),DARK,0,.1,-.55);
+add(body,cyl(.9,.98,.07,48),AMBER,0,.26,-.55);
+add(body,cyl(.42,.62,.62,36),DARK,0,.62,-.55);
+add(body,rbox(1.5,1.12,.86,.26),HULL,0,1.42,-.55);
+
+add(body,cyl(.2,.24,.3,24),STEEL,0,2.1,-.55);
+const head=new T.Group();head.position.set(0,2.55,-.55);scene.add(head);
+add(head,rbox(1.12,.56,.8,.2),SHELL);
+add(head,rbox(1.0,.24,.14,.1),DARK,0,-.02,.37);
+add(head,rbox(.5,.07,.5,.03),DARK,0,.29,-.05);
+const eye=add(head,rbox(.34,.075,.05,.035),EYE,0,-.02,.45), trail=add(head,rbox(.8,.03,.05,.014),new T.MeshBasicMaterial({color:0x8a4a08}),0,-.02,.44);
+for(const s of[-1,1]){const e=add(head,cyl(.15,.18,.1),DARK,s*.59,0,-.05);e.rotation.z=Math.PI/2;add(head,cyl(.015,.022,.42,8),STEEL,s*.6,.3,-.12)}
+
+// arms: two bones, solved every frame
+const L1=1.55,L2=1.5, Y=new T.Vector3(0,1,0);
+function makeArm(side){
+  const sh=new T.Vector3(side*.98,1.62,-.5), up=new T.Group(), lo=new T.Group(), hand=new T.Group();
+  scene.add(up,lo,hand);
+  const cap=add(scene,cyl(.33,.33,.4),HULL,sh.x-side*.05,sh.y,sh.z);cap.rotation.z=Math.PI/2;const cr=add(scene,cyl(.345,.345,.06),AMBER,sh.x+side*.04,sh.y,sh.z);cr.rotation.z=Math.PI/2;
+  add(scene,new T.SphereGeometry(.31,28,20),DARK,sh.x+side*.08,sh.y,sh.z);
+  add(up,cyl(.17,.22,L1*.86),SHELL,0,L1*.5,0); add(up,cyl(.245,.245,.12),DARK,0,L1*.34,0);
+  add(up,cyl(.05,.05,L1*.7,10),STEEL,0,L1*.5,-.24);
+  const el=add(lo,cyl(.25,.25,.42),HULL);for(const q of[-1,1]){const n=add(lo,cyl(.262,.262,.05),AMBER,q*.15);n.rotation.z=Math.PI/2}el.rotation.z=Math.PI/2; const e2=add(lo,cyl(.13,.13,.52),DARK);e2.rotation.z=Math.PI/2;
+  add(lo,cyl(.12,.19,L2*.8),SHELL,0,L2*.52,0); add(lo,cyl(.2,.2,.09),DARK,0,L2*.32,0); add(lo,cyl(.16,.16,.09),AMBER,0,L2*.8,0);
+  // hand: palm and three jointed fingers along +Y
+  add(hand,new T.SphereGeometry(.17,22,16),DARK); add(hand,cyl(.24,.15,.2,24),SHELL,0,.18,0);
+  const fingers=[0,1,2].map(i=>{const r=new T.Group();r.rotation.y=i*Math.PI*2/3;hand.add(r);
+    const a=new T.Group();a.position.set(0,.27,.18);r.add(a);
+    add(a,new T.SphereGeometry(.075,14,10),AMBER); add(a,new T.CapsuleGeometry(.055,.24,4,12),SHELL,0,.17,0);
+    const b=new T.Group();b.position.y=.35;a.add(b); add(b,new T.SphereGeometry(.065,14,10),DARK); add(b,new T.CapsuleGeometry(.045,.2,4,12),STEEL,0,.14,0);
+    return[a,b]});
+  return{side,sh,up,lo,hand,fingers}}
+const arms=[makeArm(-1),makeArm(1)];
+const v=()=>new T.Vector3(), d=v(),pole=v(),elbow=v(),ax=v(),m4=new T.Matrix4(),xa=v(),za=v();
+function aim(g,a,b,ref){ // +Y runs a to b, X stays on the hinge
+  d.subVectors(b,a).normalize();g.position.copy(a);xa.copy(ref).addScaledVector(d,-ref.dot(d)).normalize();za.crossVectors(xa,d);
+  m4.makeBasis(xa,d.clone(),za);g.quaternion.setFromRotationMatrix(m4)}
+function solve(A,w,look,curl){
+  d.subVectors(w,A.sh);let D=d.length(),mx=L1+L2-.03;if(D>mx){d.multiplyScalar(mx/D);w=A.sh.clone().add(d);D=mx}
+  d.normalize();pole.set(A.side*1,.1,-.25);pole.addScaledVector(d,-pole.dot(d)).normalize();
+  const c=(L1*L1+D*D-L2*L2)/(2*L1*D),s=Math.sqrt(Math.max(0,1-c*c));
+  elbow.copy(A.sh).addScaledVector(d,L1*c).addScaledVector(pole,L1*s);
+  ax.crossVectors(d,pole).normalize();const h=ax.clone(),e=elbow.clone();
+  aim(A.up,A.sh,e,h);aim(A.lo,e,w,h);aim(A.hand,w,look,h);
+  A.fingers.forEach(([a,b])=>{a.rotation.x=.75-curl*.45;b.rotation.x=-.35-curl*.75})}
+
+// lotus: three rings of real petals
+const lotus=new T.Group();scene.add(lotus);
+const PET=new T.MeshStandardMaterial({vertexColors:true,color:0xff4a76,emissive:0xff1f55,emissiveIntensity:.3,roughness:.5,side:T.DoubleSide});
+const PIN=new T.MeshStandardMaterial({vertexColors:true,color:0xffa3b8,emissive:0xff6d90,emissiveIntensity:.35,roughness:.5,side:T.DoubleSide});
+function petalGeo(len,wid){const U=10,V=16,p=[],ix=[],co=[];
+  for(let j=0;j<=V;j++){const t=j/V,w=wid*Math.pow(Math.sin(Math.PI*Math.pow(t,.72)),.8)*(1-t*.12);
+    for(let i=0;i<=U;i++){const u=i/U*2-1;p.push(u*w, t*len, -.28*len*Math.sin(t*Math.PI*.55)+u*u*w*.75+.16*len*t*t);const z=Math.pow(t,1.5)*.95+.05,e=(1-.85*Math.pow(Math.abs(u),5))*(.72+.28*Math.abs(u));co.push(z*e,z*e*(.5+.5*t),z*e*(.6+.4*t))}}
+  for(let j=0;j<V;j++)for(let i=0;i<U;i++){const a=j*(U+1)+i,b=a+U+1;ix.push(a,b,a+1,b,b+1,a+1)}
+  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(p,3));g.setAttribute('color',new T.Float32BufferAttribute(co,3));g.setIndex(ix);g.computeVertexNormals();return g}
+const petals=[];
+[[5,.66,.2,.05,.62,PIN],[8,.86,.25,.14,1.08,PET],[10,.98,.27,.2,1.5,PET]].forEach(([n,l,w,c,o,m],k)=>{const g=petalGeo(l,w);
+  for(let i=0;i<n;i++){const r=new T.Group();r.rotation.y=(i+k*.5)/n*Math.PI*2;const q=new T.Mesh(g,m);q.position.z=-.05;r.add(q);lotus.add(r);petals.push([q,c,o,k])}});
+const core=new T.Mesh(new T.SphereGeometry(.13,18,12),new T.MeshBasicMaterial({color:0xffd36b}));core.position.y=.14;lotus.add(core);
+const sparks=Array.from({length:34},(_,i)=>{const o=new T.Mesh(new T.SphereGeometry(.018+.012*(i%3),6,5),new T.MeshBasicMaterial({color:i%4?0xff7d9b:0xffd36b}));scene.add(o);return[o,i*2.399,(Math.sin(i*91.7)*4375.5%1+1)%1,.2+.8*((i*.377)%1)]});
+
+// light: one key, one rim, and the flower itself
+scene.add(new T.HemisphereLight(0x9fb7dc,0x0a0c10,.28));
+const key=new T.SpotLight(0xf3f7ff,120,18,.42,.9,1.75);key.position.set(-5,5.6,3.4);key.target.position.set(0,1.3,0);key.castShadow=true;key.shadow.mapSize.set(1024,1024);key.shadow.bias=-.002;scene.add(key,key.target);
+const rim=new T.DirectionalLight(0x6fa8ff,3.4);rim.position.set(5,3,-3.2);scene.add(rim);
+const glow=new T.PointLight(0xff3f70,12,6,1.6);scene.add(glow);
+
+// ---------- pose ----------
+const st={yaw:0,pitch:.16,vy:0,vp:0,px:0,py:0,tx:0,ty:0,bloom:0,kick:-9,drag:false,idle:0};
+const TAU=Math.PI*2, mix=(a,b,t)=>a+(b-a)*t, ease=t=>t*t*(3-2*t), clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const C=v(),W=v(),A2=v();
+function pose(t){
+  const p=(t%LOOP)/LOOP;
+  let o=.28+.72*ease(clamp((.5-.5*Math.cos(p*TAU))*1.5-.2));
+  const since=t-st.kick; if(since<3.2)o=Math.max(0,since<.5?mix(o,0,ease(since/.5)):ease(clamp((since-.5)/1.2)));
+  const bob=Math.sin(p*TAU*2)*.035;
+  C.set(st.px*.6, 1.02+st.py*.4+bob, 1.25);
+  lotus.position.copy(C);lotus.rotation.set(.3-st.py*.2,p*TAU,-st.px*.12);
+  lotus.scale.setScalar(.9+.28*o);
+  for(const[q,c,op,k]of petals)q.rotation.x=mix(c,op,clamp(o*1.25-(2-k)*.1))*1;
+  PET.emissiveIntensity=.16-.09*o;glow.position.set(C.x,C.y+.75,C.z+.35);glow.intensity=1.5+3.2*o;
+  for(const A of arms){
+    const s=A.side,sp=mix(.95,1.5,o), a=p*TAU+(s>0?Math.PI:0);
+    W.set(C.x+s*sp, C.y+.12+Math.sin(a)*.12, C.z-.18+Math.cos(a)*.1);
+    A2.set(C.x+s*.2,C.y+.3,C.z+.02);
+    solve(A,W.clone(),A2,1-o)}
+  head.rotation.set(.2-st.py*.3+Math.sin(p*TAU)*.03,st.px*.55+Math.sin(p*TAU)*.1,Math.sin(p*TAU)*.035);
+  eye.position.x=Math.sin(p*TAU*2)*.29;eye.scale.x=.75+.25*Math.abs(Math.cos(p*TAU*2));
+  sparks.forEach(([e,ang,ph,r])=>{const q=(ph+p*2)%1,R=r*(.35+q*.8);e.position.set(C.x+Math.cos(ang+q*1.6)*R,C.y+.25+q*1.5,C.z+Math.sin(ang+q*1.6)*R);e.scale.setScalar(Math.max(.01,Math.sin(q*Math.PI)*o*1.3))});
+  const yaw=CAP?Math.sin(p*TAU)*.62:st.yaw, pit=CAP?.17+Math.cos(p*TAU)*.05:st.pitch, R=dist;
+  cam.position.set(Math.sin(yaw)*Math.cos(pit)*R,1.62+Math.sin(pit)*R,Math.cos(yaw)*Math.cos(pit)*R);cam.lookAt(0,1.62,0)}
+
+// ---------- ASCII: match each cell's shape, not only its brightness ----------
+const SX=2,SY=3,OS=2, LV=6;
+let cols,rows,cw,ch,dpr,dist=9,rt,buf,atlas,LUT,GL;
+const CHARS=" .'`,:;-_~=+^\"!|/\\()<>[]{}ivcxzrsoJLTYVXCUOQ0ZH#MW&8%B@$";
+function buildGlyphs(){
+  const f=`600 ${ch*.92}px "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace`;
+  const k=document.createElement('canvas');k.width=cw;k.height=ch;const g=k.getContext('2d',{willReadFrequently:true});
+  GL=[...CHARS];const S=GL.map(c=>{g.fillStyle='#000';g.fillRect(0,0,cw,ch);g.fillStyle='#fff';g.font=f;g.textAlign='center';g.textBaseline='middle';g.fillText(c,cw/2,ch*.53);
+    const im=g.getImageData(0,0,cw,ch).data,o=[];
+    for(let y=0;y<SY;y++)for(let x=0;x<SX;x++){let s=0,n=0;for(let b=Math.floor(y*ch/SY);b<Math.floor((y+1)*ch/SY);b++)for(let a=Math.floor(x*cw/SX);a<Math.floor((x+1)*cw/SX);a++){s+=im[(b*cw+a)*4];n++}o.push(s/n/255)}return o});
+  const mx=Math.max(...S.flat());S.forEach(s=>s.forEach((q,i)=>s[i]=q/mx));
+  LUT=new Uint8Array(LV**6);
+  for(let i=0;i<LUT.length;i++){const q=[];let n=i;for(let j=0;j<6;j++){q.push((n%LV)/(LV-1)*.86);n=n/LV|0}
+    let b=0,bd=9;S.forEach((s,k)=>{let e=0,sm=0;for(let j=0;j<6;j++){const z=s[j]-q[j];e+=z*z;sm+=z}e+=sm*sm*.25;if(e<bd){bd=e;b=k}});LUT[i]=b}
+  // tinted glyph sheets: hue steps by three brightness steps
+  atlas=new Map();atlas.font=f}
+function sheet(r,g,b){const key=r<<16|g<<8|b;let a=atlas.get(key);if(a)return a;
+  a=document.createElement('canvas');a.width=cw*GL.length;a.height=ch;const x=a.getContext('2d');x.font=atlas.font;x.textAlign='center';x.textBaseline='middle';x.fillStyle=`rgb(${r},${g},${b})`;
+  GL.forEach((c,i)=>{x.save();x.beginPath();x.rect(i*cw,0,cw,ch);x.clip();x.fillText(c,i*cw+cw/2,ch*.53);x.restore()});atlas.set(key,a);return a}
+function size(){
+  dpr=CAP?1:Math.min(devicePixelRatio||1,2);const w=innerWidth,h=innerHeight;
+  const cell=CAP?+(Q.get('cell')||7):clamp(w/190,4.6,8.5);
+  cw=Math.max(4,Math.round(cell*dpr));ch=Math.round(cw*1.75);
+  view.width=Math.round(w*dpr);view.height=Math.round(h*dpr);cols=Math.ceil(view.width/cw);rows=Math.ceil(view.height/ch);
+  const W=cols*SX*OS,H=rows*SY*OS;rt?.dispose();rt=new T.WebGLRenderTarget(W,H,{samples:4});rt.texture.colorSpace=T.SRGBColorSpace;buf=new Uint8Array(W*H*4);
+  cam.aspect=cols*cw/(rows*ch);const a=cam.aspect;dist=a>1.5?7.4:7.4*Math.min(2.6,1.5/a);scene.fog.near=dist-.6;scene.fog.far=dist+5;cam.updateProjectionMatrix();buildGlyphs()}
+const lum=new Float32Array(6), dith=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(q=>(q/15-.5)*.55);
+function draw(){
+  gl.setRenderTarget(rt);gl.setClearColor(0,1);gl.clear();gl.render(scene,cam);
+  const W=cols*SX*OS,H=rows*SY*OS;gl.readRenderTargetPixels(rt,0,0,W,H,buf);
+  ctx.fillStyle=`rgb(${BG})`;ctx.fillRect(0,0,view.width,view.height);
+  if(window.RAW){const c=document.createElement('canvas');c.width=W;c.height=H;const i=c.getContext('2d').createImageData(W,H);for(let y=0;y<H;y++)i.data.set(buf.subarray((H-1-y)*W*4,(H-y)*W*4),y*W*4);c.getContext('2d').putImageData(i,0,0);ctx.drawImage(c,0,0,view.width,view.height);return}
+  for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+    let R=0,G=0,B=0,mx=0;
+    for(let j=0;j<SY;j++)for(let i=0;i<SX;i++){let l=0;
+      for(let b=0;b<OS;b++)for(let a=0;a<OS;a++){const k=((H-1-(y*SY*OS+j*OS+b))*W+x*SX*OS+i*OS+a)*4,r=buf[k],g=buf[k+1],q=buf[k+2];R+=r;G+=g;B+=q;l+=Math.max(r*.5+g*.6+q*.2,r*.8)}
+      l/=OS*OS*255;lum[j*SX+i]=l;if(l>mx)mx=l}
+    if(mx<.045)continue;
+    let id=0,m=1;for(let j=0;j<6;j++){let l=lum[j];l=Math.pow(l/mx,1.7)*mx;l=Math.pow(clamp((l-.015)*1.05),1.3)*(LV-1)+dith[(y*7+x*3)%16];id+=clamp(Math.round(l),0,LV-1)*m;m*=LV}
+    const g=LUT[id];if(!g)continue;
+    const M=Math.max(R,G,B,1),sat=1-Math.min(R,G,B)/M,k=sat<.3?.25:1.25,val=clamp(.2+mx*.95),q=c=>Math.min(255,Math.max(0,Math.round((1-(1-c/M)*k)*val*6)*42.5|0));
+    ctx.drawImage(sheet(q(R),q(G),q(B)),g*cw,0,cw,ch,x*cw,y*ch,cw,ch)}}
+
+// ---------- run ----------
+size();
+window.frameAt=t=>{pose(t);draw()};
+if(CAP){frameAt(0);window.ready=true}
+else{
+  addEventListener('resize',size);
+  const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+  let last=0,clock=2.6,lx,ly,moved=0;
+  const hint=document.getElementById('hint');
+  view.addEventListener('pointerdown',e=>{view.setPointerCapture(e.pointerId);st.drag=true;lx=e.clientX;ly=e.clientY;moved=0});
+  view.addEventListener('pointermove',e=>{
+    if(e.pointerType==='mouse'&&!st.drag){st.tx=clamp(e.clientX/innerWidth*2-1,-1,1);st.ty=clamp(1-e.clientY/innerHeight*2,-1,1)}
+    if(!st.drag)return;const dx=e.clientX-lx,dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;moved+=Math.abs(dx)+Math.abs(dy);
+    st.vy=-dx*.007;st.vp=dy*.003;st.yaw+=st.vy;st.pitch+=st.vp;st.idle=0});
+  const up=e=>{if(!st.drag)return;st.drag=false;if(moved<6)st.kick=clock;else hint.hidden=true};
+  view.addEventListener('pointerup',up);view.addEventListener('pointercancel',()=>st.drag=false);
+  view.addEventListener('pointerleave',()=>{st.tx=st.ty=0});
+  view.addEventListener('keydown',e=>{const k={ArrowLeft:[.12,0],ArrowRight:[-.12,0],ArrowUp:[0,.08],ArrowDown:[0,-.08]}[e.key];
+    if(k){st.yaw+=k[0];st.pitch+=k[1];st.idle=0;e.preventDefault()}else if(e.key==='Enter'||e.key===' '){st.kick=clock;e.preventDefault()}});
+  const tick=n=>{const dt=Math.min(.05,(n-last)/1000||0);last=n;
+    if(!still||clock-st.kick<3.2)clock+=dt;st.idle+=dt;
+    if(!st.drag){st.yaw+=st.vy;st.pitch+=st.vp;st.vy*=.94;st.vp*=.9;if(st.idle>1.5&&!still)st.yaw+=dt*.22}
+    st.pitch=clamp(st.pitch,.02,.5);
+    // the pointer steers the hands relative to where you stand
+    const f=Math.cos(st.yaw);st.px+=(st.tx*f-st.px)*.09;st.py+=(st.ty-st.py)*.09;
+    pose(clock);draw();requestAnimationFrame(tick)};
+  requestAnimationFrame(tick)}
+</script></body></html>
